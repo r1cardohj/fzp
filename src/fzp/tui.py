@@ -26,6 +26,11 @@ STYLE = Style.from_dict(
         # fuzzy 命中的字符：纯文字高亮（换前景色 + 加粗，不用背景色）
         "match": "fg:ansibrightgreen bold",
         "current match": "fg:ansibrightgreen bold underline",
+        # 多选标记（fzf marker 风格）：只给标记列上色，行文字保持原样，
+        # 避免整行高亮和当前行的青色、命中字符的绿色打架。
+        # "selected pointer" 是显式组合规则，保证 current+selected 时 > 优先用黄色。
+        "selected": "fg:ansibrightyellow bold",
+        "selected pointer": "fg:ansibrightyellow bold",
         "empty": "fg:#808080",
         "info": "fg:#808080",
     }
@@ -37,17 +42,23 @@ NO_MATCH = "<no match>"
 MAX_VISIBLE_RESULTS = 10
 
 
-def status_text(position: int, matches: int, total: int) -> str:
-    """状态栏：当前第几个/匹配数/总数。"""
+def status_text(position: int, matches: int, total: int, selected: int = 0) -> str:
+    """状态栏：当前第几个/匹配数/(多选时已选数)/总数。"""
     if matches == 0:
-        return f"  0/{total}  ({total} items)"
-    return f"  {position}/{matches}  ({total} items)"
+        text = f"  0/{total}"
+    else:
+        text = f"  {position}/{matches}"
+    if selected:
+        text += f"  ({selected} selected)"
+    return f"{text}  ({total} items)"
 
 
 class Picker:
     """在候选列表里 fuzzy 搜索、上下选择、回车确认。
 
     pick() 返回选中的条目；用户按 Ctrl-C / Esc 时返回 None。
+    multi=True 时进入 fzf 式多选：Tab 切换选中当前项并下移，
+    Shift-Tab 切换选中并上移；pick() 返回按切换顺序排列的 list。
     需要嵌到别的 prompt_toolkit 应用里时用 pick_async(host=app)。
     """
 
@@ -57,6 +68,7 @@ class Picker:
         query: str = "",
         input: object | None = None,  # PosixPipeInput / create_pipe_input()
         output: IO[str] | Output | None = None,
+        multi: bool = False,
     ) -> None:
         """``input``/``output`` override the TTY streams (for embedding).
 
@@ -68,6 +80,9 @@ class Picker:
         self.results: list[tuple[str, Match]] = []
         self.pointer = 0
         self.offset = 0
+        self.multi = multi
+        # 多选模式下的已选项；用 dict 当有序集合，保留切换顺序（输出用）
+        self.selected: dict[str, None] = {}
         self.app: Application[str] | None = None
         # 嵌入模式下的宿主应用（见 pick_async）。
         self._host: Application | None = None
@@ -150,6 +165,21 @@ class Picker:
             return None
         return self.results[self.pointer][0]
 
+    def _toggle(self, move: int = 0) -> None:
+        """多选：切换当前条目的选中状态，可顺便移动指针（fzf 的 Tab / Shift-Tab）。"""
+        if not self.multi:
+            return
+        current = self._current()
+        if current is None:
+            return
+        if current in self.selected:
+            del self.selected[current]
+        else:
+            self.selected[current] = None
+        if move:
+            self._move(move)
+        self._invalidate()
+
     def _move(self, delta: int) -> None:
         if not self.results:
             return
@@ -163,10 +193,10 @@ class Picker:
     # ------------------------------------------------------------------ 渲染
 
     @staticmethod
-    def _fragments(text: str, positions: tuple[int, ...], selected: bool):
+    def _fragments(text: str, positions: tuple[int, ...], current: bool):
         """把一行拆成普通字符 / 命中字符（用于高亮）。"""
-        plain = "class:current" if selected else ""
-        hit = "class:current class:match" if selected else "class:match"
+        plain = "class:current" if current else ""
+        hit = "class:current class:match" if current else "class:match"
         fragments = []
         last = 0
         for position in positions:
@@ -194,21 +224,27 @@ class Picker:
         end = min(self.offset + visible, len(self.results))
         for index in range(self.offset, end):
             text, match = self.results[index]
-            selected = index == self.pointer
-            marker = "> " if selected else "  "
-            lines.append(
-                (
-                    "class:current class:pointer" if selected else "class:pointer",
-                    marker,
-                )
-            )
-            lines.extend(self._fragments(text, match.positions, selected))
+            current = index == self.pointer
+            picked = text in self.selected
+            if current and picked:
+                # 当前行已选中：> 变成黄色，一眼看出 Tab 切换后的状态
+                marker, marker_style = "> ", "class:selected class:pointer"
+            elif current:
+                marker, marker_style = "> ", "class:current class:pointer"
+            elif picked:
+                marker, marker_style = "* ", "class:selected class:pointer"
+            else:
+                marker, marker_style = "  ", "class:pointer"
+            lines.append((marker_style, marker))
+            lines.extend(self._fragments(text, match.positions, current))
             if index != end - 1:
                 lines.append(("", "\n"))
         return lines
 
     def _render_status(self):
-        return status_text(self.pointer + 1, len(self.results), len(self.items))
+        return status_text(
+            self.pointer + 1, len(self.results), len(self.items), len(self.selected)
+        )
 
     # -------------------------------------------------------------- 键位绑定
 
@@ -234,9 +270,19 @@ class Picker:
         def _page_down(event) -> None:
             self._move(self._visible_rows())
 
+        if self.multi:
+            # fzf 的多选键位：Tab 切换选中并下移，Shift-Tab 切换选中并上移
+            @bindings.add("tab")
+            def _toggle_down(event) -> None:
+                self._toggle(+1)
+
+            @bindings.add("s-tab")
+            def _toggle_up(event) -> None:
+                self._toggle(-1)
+
         @bindings.add("enter")
         def _accept(event) -> None:
-            self._exit(self._current())
+            self._exit(self._accept_result())
 
         @bindings.add("c-c")
         @bindings.add("c-d")
@@ -247,7 +293,17 @@ class Picker:
 
         return bindings
 
-    def _exit(self, result: str | None) -> None:
+    def _accept_result(self) -> str | list[str] | None:
+        """回车的结果：单选返回当前条目；多选返回已选项，
+        没有已选项时回退到当前高亮条目，都没有（空结果）则视为取消。"""
+        if self.multi:
+            if self.selected:
+                return list(self.selected)
+            current = self._current()
+            return [current] if current is not None else None
+        return self._current()
+
+    def _exit(self, result: str | list[str] | None) -> None:
         """幂等退出：快速连按退出键时避免重复调用 Application.exit() 抛异常。"""
         assert self.app is not None
         if self.app.future is not None and not self.app.future.done():
@@ -255,7 +311,7 @@ class Picker:
 
     # ------------------------------------------------------------------- 入口
 
-    def pick(self) -> str | None:
+    def pick(self) -> str | list[str] | None:
         """独立运行：自己开事件循环、自己接管终端。"""
         assert self.app is not None
         try:
@@ -263,7 +319,9 @@ class Picker:
         except (EOFError, KeyboardInterrupt):
             return None
 
-    async def pick_async(self, host: Application | None = None) -> str | None:
+    async def pick_async(
+        self, host: Application | None = None
+    ) -> str | list[str] | None:
         """异步运行；``host`` 给定时嵌到宿主应用里。
 
         嵌入模式不另起 Application，也不碰 stdin：临时把宿主的 layout /
@@ -282,7 +340,7 @@ class Picker:
                 return None
 
         loop = asyncio.get_running_loop()
-        result: asyncio.Future[str | None] = loop.create_future()
+        result: asyncio.Future[str | list[str] | None] = loop.create_future()
         saved_layout, saved_keys, saved_style = (
             host.layout,
             host.key_bindings,

@@ -19,6 +19,7 @@ uv tool install fzp
 ```bash
 fzp                         # scan the current directory, print the selected path
 ls | fzp                    # read candidates from a pipe
+ls | fzp -m                 # multi-select: Tab toggles, Enter prints each pick
 vim $(ls | fzp)             # use with command substitution
 fzp -q cli                  # start with an initial query
 fzp setup                   # install Ctrl-T / Ctrl-R key bindings into ~/.bashrc
@@ -72,8 +73,15 @@ Key bindings:
 | `↑` / `Ctrl-P` | Move up |
 | `↓` / `Ctrl-N` / `Ctrl-J` | Move down |
 | `PgUp` / `PgDn` | Page up / down |
-| `Enter` | Confirm, print the selected item to stdout |
+| `Tab` / `Shift-Tab` | Multi-select (`--multi` only): toggle the current item and move down / up |
+| `Enter` | Confirm, print the selected item(s) to stdout |
 | `Esc` / `Ctrl-C` / `Ctrl-D` / `Ctrl-G` | Cancel, exit code 130 |
+
+With `--multi` (`-m`), Tab toggles the current item (and moves down; Shift-Tab moves up),
+toggled items are marked with `*` in bright yellow, and the status bar shows the selection
+count (`1/3  (2 selected)  (10 items)`). Enter prints every selection — one per line, in
+the order they were toggled — falling back to the highlighted item when nothing is toggled.
+Selections are kept while you refine the query.
 
 The UI is drawn inline below the current cursor, with up to 10 visible candidates. It does
 not clear the terminal or enter the alternate screen, and the picker is erased when done.
@@ -147,7 +155,6 @@ publishes them to PyPI.
 ## Roadmap
 
 - zsh integration (`bindkey` widget) to match the bash Ctrl-T binding
-- Multi-select (Tab to toggle, `--multi`)
 - Result preview (`--preview`)
 - Candidate caching / incremental reading for huge inputs
 - DP (Smith-Waterman) scoring to get even closer to fzf v2

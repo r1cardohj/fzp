@@ -29,23 +29,30 @@ def _has_tty() -> bool:
     show_default=True,
     help="Include hidden files when scanning the current directory.",
 )
+@click.option(
+    "-m",
+    "--multi",
+    is_flag=True,
+    help="Enable multi-select: Tab toggles the current item, Enter prints all selections.",
+)
 @click.pass_context
-def main(ctx: click.Context, query: str, hidden: bool) -> None:
+def main(ctx: click.Context, query: str, hidden: bool, multi: bool) -> None:
     """fzp - a tiny fzf in Python: fuzzy-search files or piped input.
 
     \b
     Examples:
       fzp                    # scan the current directory, print the selection
       ls | fzp               # read candidates from a pipe
+      ls | fzp -m            # multi-select: Tab toggles, Enter prints each pick
       vim $(ls | fzp)        # hand the selection to another command
       fzp setup              # install Ctrl-T / Ctrl-R bindings into ~/.bashrc
     """
     if ctx.invoked_subcommand is not None:
         return
-    _run_picker(query, hidden)
+    _run_picker(query, hidden, multi)
 
 
-def _run_picker(query: str, hidden: bool) -> None:
+def _run_picker(query: str, hidden: bool, multi: bool) -> None:
     items: list[str] = []
     if sys.stdin is not None and not sys.stdin.isatty():
         items = list(read_candidates(sys.stdin))
@@ -64,10 +71,12 @@ def _run_picker(query: str, hidden: bool) -> None:
 
     from .tui import Picker  # 延迟导入：非交互模式不需要 prompt_toolkit
 
-    selected = Picker(items, query=query).pick()
+    selected = Picker(items, query=query, multi=multi).pick()
     if selected is None:
         raise SystemExit(130)
-    click.echo(selected)
+    # 多选结果按切换顺序每行打印一个；单选照旧只打印一个
+    for line in selected if isinstance(selected, list) else [selected]:
+        click.echo(line)
 
 
 @main.command()
